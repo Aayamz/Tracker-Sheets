@@ -11,6 +11,72 @@ import type {
 const ROSTER_TAB = "Student Roster";
 const LOG_TAB = "Monthly Feedback Log";
 const MASTER_TAB = "Master Data";
+const DEFAULT_SHEET_FONT = "Calibri";
+
+const tabIdCache = new Map<string, number>();
+
+async function getTabSheetId(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  tabTitle: string
+): Promise<number | null> {
+  const cacheKey = `${spreadsheetId}:${tabTitle}`;
+  const cached = tabIdCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const meta = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: "sheets.properties(sheetId,title)",
+  });
+
+  for (const s of meta.data.sheets ?? []) {
+    const title = s.properties?.title;
+    const id = s.properties?.sheetId;
+    if (title && typeof id === "number") {
+      tabIdCache.set(`${spreadsheetId}:${title}`, id);
+    }
+  }
+
+  return tabIdCache.get(cacheKey) ?? null;
+}
+
+async function applyRowFont(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  tabTitle: string,
+  rowNumber: number,
+  endColumnIndex: number
+): Promise<void> {
+  const tabSheetId = await getTabSheetId(sheets, spreadsheetId, tabTitle);
+  if (tabSheetId === null) return;
+
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        {
+          repeatCell: {
+            range: {
+              sheetId: tabSheetId,
+              startRowIndex: rowNumber - 1,
+              endRowIndex: rowNumber,
+              startColumnIndex: 0,
+              endColumnIndex,
+            },
+            cell: {
+              userEnteredFormat: {
+                textFormat: {
+                  fontFamily: DEFAULT_SHEET_FONT,
+                },
+              },
+            },
+            fields: "userEnteredFormat.textFormat.fontFamily",
+          },
+        },
+      ],
+    },
+  });
+}
 
 export class SheetsConfigError extends Error {
   constructor(message: string) {
@@ -171,6 +237,8 @@ export async function addStudent(payload: CreateStudentPayload): Promise<Student
   const updatedRange = res.data.updates?.updatedRange ?? "";
   const match = updatedRange.match(/![A-Z]+(\d+)/);
   const rowNumber = match ? Number(match[1]) : existing.length + 2;
+
+  await applyRowFont(sheets, sheetId, ROSTER_TAB, rowNumber, 4);
 
   return {
     rowNumber,
@@ -429,6 +497,9 @@ async function writeFeedbackRow(
       ],
     },
   });
+
+  // Ensure written row uses Calibri without altering colors, borders, or date formats.
+  await applyRowFont(sheets, sheetId, LOG_TAB, rowNumber, 16);
 
   // Read back the full row to capture Record ID (A) and autofilled roster fields (C, E, L).
   const readBack = await sheets.spreadsheets.values.get({
