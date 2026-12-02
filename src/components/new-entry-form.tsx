@@ -5,6 +5,7 @@ import {
   Check,
   ChevronsUpDown,
   Phone,
+  PhoneCall,
   Search,
   Sparkles,
   User,
@@ -45,9 +46,13 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  LastUpdatedCard,
+  ParentContactCard,
+} from "@/components/home-insights";
 import { SheetErrorBanner } from "@/components/sheet-error-banner";
 import { getCurrentMonthLabel, getMonthOptions, getTodayIsoDate } from "@/lib/date-utils";
-import type { MasterData, Student } from "@/lib/types";
+import type { FeedbackEntry, MasterData, Student } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const EMPTY_MASTER: MasterData = {
@@ -60,6 +65,7 @@ const EMPTY_MASTER: MasterData = {
 
 export function NewEntryForm() {
   const [students, setStudents] = React.useState<Student[]>([]);
+  const [feedbackEntries, setFeedbackEntries] = React.useState<FeedbackEntry[]>([]);
   const [masterData, setMasterData] = React.useState<MasterData>(EMPTY_MASTER);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -90,9 +96,10 @@ export function NewEntryForm() {
   }, [baseMonthOptions, month]);
 
   const fetchInitialData = React.useCallback(async () => {
-    const [studentsRes, masterRes] = await Promise.all([
-      fetch("/api/students"),
-      fetch("/api/master-data"),
+    const [studentsRes, masterRes, feedbackRes] = await Promise.all([
+      fetch("/api/students", { cache: "no-store" }),
+      fetch("/api/master-data", { cache: "no-store" }),
+      fetch("/api/feedback", { cache: "no-store" }),
     ]);
 
     const studentsJson = (await studentsRes.json()) as {
@@ -103,6 +110,10 @@ export function NewEntryForm() {
       data?: MasterData;
       error?: string;
     };
+    const feedbackJson = (await feedbackRes.json()) as {
+      entries?: FeedbackEntry[];
+      error?: string;
+    };
 
     if (!studentsRes.ok) {
       throw new Error(studentsJson.error ?? "Failed to load student roster.");
@@ -110,10 +121,14 @@ export function NewEntryForm() {
     if (!masterRes.ok) {
       throw new Error(masterJson.error ?? "Failed to load master data.");
     }
+    if (!feedbackRes.ok) {
+      throw new Error(feedbackJson.error ?? "Failed to load feedback log.");
+    }
 
     const md = masterJson.data ?? EMPTY_MASTER;
     setStudents(studentsJson.students ?? []);
     setMasterData(md);
+    setFeedbackEntries(feedbackJson.entries ?? []);
 
     if (md.feedbackStatuses.length > 0) {
       const pendingMatch = md.feedbackStatuses.find(
@@ -150,9 +165,10 @@ export function NewEntryForm() {
         setBaseMonthOptions(options);
       }
       try {
-        const [studentsRes, masterRes] = await Promise.all([
-          fetch("/api/students"),
-          fetch("/api/master-data"),
+        const [studentsRes, masterRes, feedbackRes] = await Promise.all([
+          fetch("/api/students", { cache: "no-store" }),
+          fetch("/api/master-data", { cache: "no-store" }),
+          fetch("/api/feedback", { cache: "no-store" }),
         ]);
         const studentsJson = (await studentsRes.json()) as {
           students?: Student[];
@@ -162,16 +178,24 @@ export function NewEntryForm() {
           data?: MasterData;
           error?: string;
         };
+        const feedbackJson = (await feedbackRes.json()) as {
+          entries?: FeedbackEntry[];
+          error?: string;
+        };
         if (!studentsRes.ok) {
           throw new Error(studentsJson.error ?? "Failed to load student roster.");
         }
         if (!masterRes.ok) {
           throw new Error(masterJson.error ?? "Failed to load master data.");
         }
+        if (!feedbackRes.ok) {
+          throw new Error(feedbackJson.error ?? "Failed to load feedback log.");
+        }
         if (!active) return;
         const md = masterJson.data ?? EMPTY_MASTER;
         setStudents(studentsJson.students ?? []);
         setMasterData(md);
+        setFeedbackEntries(feedbackJson.entries ?? []);
         if (md.feedbackStatuses.length > 0) {
           const pendingMatch = md.feedbackStatuses.find(
             (s) => s.toLowerCase() === "pending"
@@ -251,12 +275,24 @@ export function NewEntryForm() {
       });
 
       const data = (await res.json()) as {
-        entry?: { recordId?: string; rowNumber: number };
+        entry?: FeedbackEntry;
         error?: string;
       };
 
       if (!res.ok) {
         throw new Error(data.error ?? "Failed to save feedback entry.");
+      }
+
+      if (data.entry) {
+        const savedEntry = data.entry;
+        setFeedbackEntries((prev) => {
+          const exists = prev.some((e) => e.rowNumber === savedEntry.rowNumber);
+          return exists
+            ? prev.map((e) =>
+                e.rowNumber === savedEntry.rowNumber ? savedEntry : e
+              )
+            : [...prev, savedEntry];
+        });
       }
 
       const recordLabel = data.entry?.recordId
@@ -285,6 +321,31 @@ export function NewEntryForm() {
       if (!saving) {
         void handleSubmit();
       }
+    }
+  }
+
+  const selectedContactStats = React.useMemo(() => {
+    if (!selectedStudent) return null;
+    const key = selectedStudent.enrNo.trim().toLowerCase();
+    const matches = feedbackEntries.filter(
+      (e) => e.enrNo.trim().toLowerCase() === key
+    );
+    const latest =
+      matches.length > 0
+        ? matches.reduce((a, b) => (b.rowNumber > a.rowNumber ? b : a))
+        : null;
+    return { count: matches.length, latest };
+  }, [selectedStudent, feedbackEntries]);
+
+  function handlePickEnrFromInsights(enrNo: string) {
+    const match = students.find(
+      (s) => s.enrNo.trim().toLowerCase() === enrNo.trim().toLowerCase()
+    );
+    if (match) {
+      setSelectedStudent(match);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      toast.info(`ENR ${enrNo} was not found in Student Roster.`);
     }
   }
 
@@ -337,7 +398,18 @@ export function NewEntryForm() {
         <SheetErrorBanner message={loadError} onRetry={loadInitialData} />
       )}
 
-      <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="space-y-6">
+      <div className="grid gap-6 xl:grid-cols-[300px_minmax(0,1fr)_320px] xl:items-start">
+        <LastUpdatedCard
+          entries={feedbackEntries}
+          onPickEnr={handlePickEnrFromInsights}
+          className="order-2 xl:order-1 xl:sticky xl:top-20"
+        />
+
+        <form
+          onSubmit={handleSubmit}
+          onKeyDown={handleFormKeyDown}
+          className="order-1 xl:order-2 space-y-6"
+        >
         {/* Step 1: Student Lookup */}
         <Card className="border shadow-none">
           <CardHeader className="pb-3">
@@ -444,7 +516,7 @@ export function NewEntryForm() {
             </div>
 
             {selectedStudent ? (
-              <div className="grid gap-3 rounded-lg border bg-muted/40 p-3.5 sm:grid-cols-3 transition-all duration-150">
+              <div className="grid gap-3 rounded-lg border bg-muted/40 p-3.5 sm:grid-cols-2 lg:grid-cols-4 transition-all duration-150">
                 <div className="flex items-start gap-2.5">
                   <User className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
                   <div className="min-w-0">
@@ -478,6 +550,30 @@ export function NewEntryForm() {
                     </p>
                   </div>
                 </div>
+                <div className="flex items-start gap-2.5">
+                  <PhoneCall className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Parent Contacted
+                    </p>
+                    <p className="text-sm font-medium tabular-nums">
+                      {selectedContactStats?.count === 0
+                        ? "First contact"
+                        : `${selectedContactStats?.count ?? 0} ${selectedContactStats?.count === 1 ? "time" : "times"}`}
+                    </p>
+                    {selectedContactStats?.latest && (
+                      <p className="text-[11px] text-muted-foreground truncate">
+                        Last:{" "}
+                        <span className="font-mono">
+                          {selectedContactStats.latest.feedbackDate ||
+                            selectedContactStats.latest.month ||
+                            "—"}
+                        </span>{" "}
+                        · {selectedContactStats.latest.feedbackStatus || "—"}
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="flex items-center gap-2 rounded-lg border border-dashed px-3.5 py-3 text-xs text-muted-foreground">
@@ -495,7 +591,7 @@ export function NewEntryForm() {
           <CardHeader className="pb-3">
             <CardTitle className="text-sm font-medium">2. Feedback &amp; Remarks</CardTitle>
             <CardDescription className="text-xs">
-              Writes to the first open row from row 827 in Monthly Feedback Log. Formula columns (Record ID, Name, Contact, Associate) stay untouched.
+              Writes to the next open row in Monthly Feedback Log. Formula columns (Record ID, Name, Contact, Associate) stay untouched.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -695,6 +791,14 @@ export function NewEntryForm() {
           </CardContent>
         </Card>
       </form>
+
+        <ParentContactCard
+          entries={feedbackEntries}
+          students={students}
+          onPickEnr={handlePickEnrFromInsights}
+          className="order-3 xl:sticky xl:top-20"
+        />
+      </div>
     </div>
   );
 }
