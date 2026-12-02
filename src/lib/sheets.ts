@@ -11,7 +11,6 @@ import type {
 const ROSTER_TAB = "Student Roster";
 const LOG_TAB = "Monthly Feedback Log";
 const MASTER_TAB = "Master Data";
-const LOG_NEW_ENTRY_START_ROW = 827;
 
 export class SheetsConfigError extends Error {
   constructor(message: string) {
@@ -272,16 +271,47 @@ async function findFirstEmptyLogRow(
 ): Promise<number> {
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
-    range: `'${LOG_TAB}'!D${LOG_NEW_ENTRY_START_ROW}:D`,
+    range: `'${LOG_TAB}'!B2:N`,
   });
 
   const rows = res.data.values ?? [];
   for (let i = 0; i < rows.length; i++) {
-    if (cell(rows[i], 0) === "") {
-      return LOG_NEW_ENTRY_START_ROW + i;
+    const row = rows[i];
+    // Columns in B2:N -> 0: B (Month), 2: D (ENR), 5: G (Feedback), 12: N (Status)
+    const month = cell(row, 0);
+    const enr = cell(row, 2);
+    const feedback = cell(row, 5);
+    const status = cell(row, 12);
+    if (!month && !enr && !feedback && !status) {
+      return 2 + i;
     }
   }
-  return LOG_NEW_ENTRY_START_ROW + rows.length;
+  return 2 + rows.length;
+}
+
+function hasFormula(val: unknown): boolean {
+  return typeof val === "string" && val.trim().startsWith("=");
+}
+
+async function getNextRecordId(
+  sheets: sheets_v4.Sheets,
+  sheetId: string
+): Promise<string> {
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId: sheetId,
+    range: `'${LOG_TAB}'!A2:A`,
+  });
+  const rows = res.data.values ?? [];
+  let maxNum = 0;
+  for (const row of rows) {
+    const val = cell(row, 0);
+    const match = val.match(/^FB-(\d+)$/i);
+    if (match) {
+      const num = Number(match[1]);
+      if (num > maxNum) maxNum = num;
+    }
+  }
+  return `FB-${String(maxNum + 1).padStart(3, "0")}`;
 }
 
 async function writeFeedbackRow(
@@ -290,44 +320,95 @@ async function writeFeedbackRow(
   rowNumber: number,
   payload: CreateFeedbackPayload
 ): Promise<FeedbackEntry> {
-  // Never write to A (Record ID), C (Student Name), E (Parent Contact), or L (Assigned Associate).
+  // Inspect existing cells with FORMULA mode so we never overwrite real Sheet formulas,
+  // while autofilling A, C, E, L if those cells have no formula.
+  const existingFormulaRes = await sheets.spreadsheets.values.get({
+    spreadsheetId: sheetId,
+    range: `'${LOG_TAB}'!A${rowNumber}:P${rowNumber}`,
+    valueRenderOption: "FORMULA",
+  });
+  const existingRow = existingFormulaRes.data.values?.[0] ?? [];
+
+  const rawUpdates: sheets_v4.Schema$ValueRange[] = [
+    {
+      range: `'${LOG_TAB}'!B${rowNumber}`,
+      values: [[payload.month.trim()]],
+    },
+    {
+      range: `'${LOG_TAB}'!D${rowNumber}`,
+      values: [[payload.enrNo.trim()]],
+    },
+    {
+      range: `'${LOG_TAB}'!G${rowNumber}:K${rowNumber}`,
+      values: [
+        [
+          payload.detailedFeedback.trim(),
+          payload.sentiment.trim(),
+          payload.negatives.trim(),
+          payload.concernCategory.trim(),
+          payload.priority.trim(),
+        ],
+      ],
+    },
+    {
+      range: `'${LOG_TAB}'!N${rowNumber}:P${rowNumber}`,
+      values: [
+        [
+          payload.feedbackStatus.trim(),
+          payload.escalatedTo.trim(),
+          payload.comments.trim(),
+        ],
+      ],
+    },
+  ];
+
+  // Autofill C, E, L from Student Roster if they do not have formulas
+  const needsC = !hasFormula(existingRow[2]);
+  const needsE = !hasFormula(existingRow[4]);
+  const needsL = !hasFormula(existingRow[11]);
+
+  if (needsC || needsE || needsL) {
+    const students = await getStudents();
+    const student = students.find(
+      (s) => s.enrNo.trim().toLowerCase() === payload.enrNo.trim().toLowerCase()
+    );
+    if (student) {
+      if (needsC) {
+        rawUpdates.push({
+          range: `'${LOG_TAB}'!C${rowNumber}`,
+          values: [[student.studentName]],
+        });
+      }
+      if (needsE) {
+        rawUpdates.push({
+          range: `'${LOG_TAB}'!E${rowNumber}`,
+          values: [[student.parentContact]],
+        });
+      }
+      if (needsL) {
+        rawUpdates.push({
+          range: `'${LOG_TAB}'!L${rowNumber}`,
+          values: [[student.assignedAssociate]],
+        });
+      }
+    }
+  }
+
+  // Generate Record ID in A if it has no formula and is currently empty
+  if (!hasFormula(existingRow[0]) && cell(existingRow, 0) === "") {
+    const nextId = await getNextRecordId(sheets, sheetId);
+    rawUpdates.push({
+      range: `'${LOG_TAB}'!A${rowNumber}`,
+      values: [[nextId]],
+    });
+  }
+
   // Write RAW for text/IDs so leading zeros and "+91" are preserved.
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId: sheetId,
     requestBody: {
       valueInputOption: "RAW",
-      data: [
-        {
-          range: `'${LOG_TAB}'!B${rowNumber}`,
-          values: [[payload.month.trim()]],
-        },
-        {
-          range: `'${LOG_TAB}'!D${rowNumber}`,
-          values: [[payload.enrNo.trim()]],
-        },
-        {
-          range: `'${LOG_TAB}'!G${rowNumber}:K${rowNumber}`,
-          values: [
-            [
-              payload.detailedFeedback.trim(),
-              payload.sentiment.trim(),
-              payload.negatives.trim(),
-              payload.concernCategory.trim(),
-              payload.priority.trim(),
-            ],
-          ],
-        },
-        {
-          range: `'${LOG_TAB}'!N${rowNumber}:P${rowNumber}`,
-          values: [
-            [
-              payload.feedbackStatus.trim(),
-              payload.escalatedTo.trim(),
-              payload.comments.trim(),
-            ],
-          ],
-        },
-      ],
+      data: rawUpdates,
     },
   });
 
@@ -349,7 +430,7 @@ async function writeFeedbackRow(
     },
   });
 
-  // Read back the full row to capture formula-generated Record ID (A) and autofilled roster fields (C, E, L).
+  // Read back the full row to capture Record ID (A) and autofilled roster fields (C, E, L).
   const readBack = await sheets.spreadsheets.values.get({
     spreadsheetId: sheetId,
     range: `'${LOG_TAB}'!A${rowNumber}:P${rowNumber}`,
