@@ -64,8 +64,8 @@ export function PendingView() {
 
   const fetchData = React.useCallback(async () => {
     const [feedbackRes, masterRes] = await Promise.all([
-      fetch("/api/feedback"),
-      fetch("/api/master-data"),
+      fetch("/api/feedback", { cache: "no-store" }),
+      fetch("/api/master-data", { cache: "no-store" }),
     ]);
 
     const feedbackJson = (await feedbackRes.json()) as {
@@ -258,7 +258,7 @@ export function PendingView() {
       toast.success(
         `Updated ${updatedSnapshot.recordId || `Row ${updatedSnapshot.rowNumber}`}`,
         {
-          description: `${updatedSnapshot.studentName} · Status: ${updatedSnapshot.feedbackStatus}`,
+          description: `${updatedSnapshot.studentName} · Status: ${updatedSnapshot.feedbackStatus} (Row ${updatedSnapshot.rowNumber})`,
         }
       );
       setEditing(null);

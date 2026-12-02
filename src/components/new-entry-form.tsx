@@ -264,7 +264,7 @@ export function NewEntryForm() {
         : `Row ${data.entry?.rowNumber ?? ""}`;
 
       toast.success(`Saved — ${recordLabel}`, {
-        description: `${snapshotStudent.studentName} (${snapshotStudent.enrNo}) · ${snapshotMonth}`,
+        description: `${snapshotStudent.studentName} (${snapshotStudent.enrNo}) · ${snapshotMonth} (Row ${data.entry?.rowNumber ?? ""})`,
       });
 
       resetRemarks();
